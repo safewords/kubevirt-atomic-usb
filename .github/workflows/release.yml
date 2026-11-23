@@ -29,7 +29,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-24.04
+            runner: safewords-runners
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
@@ -54,7 +54,7 @@ jobs:
   image:
     name: Container image
     needs: binaries
-    runs-on: ubuntu-24.04
+    runs-on: safewords-runners
     permissions:
       contents: read
       packages: write
@@ -102,7 +102,7 @@ jobs:
     name: GitHub release
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [binaries, image]
-    runs-on: ubuntu-24.04
+    runs-on: safewords-runners
     permissions:
       contents: write
     steps:

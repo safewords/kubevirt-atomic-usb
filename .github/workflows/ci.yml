@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   rust:
-    runs-on: ubuntu-24.04
+    runs-on: safewords-runners
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable

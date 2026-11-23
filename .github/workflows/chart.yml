@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   lint:
-    runs-on: ubuntu-24.04
+    runs-on: safewords-runners
     steps:
       - uses: actions/checkout@v5
       - uses: azure/setup-helm@v4
@@ -40,7 +40,7 @@ jobs:
   publish:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: lint
-    runs-on: ubuntu-24.04
+    runs-on: safewords-runners
     permissions:
       contents: write
       packages: write
