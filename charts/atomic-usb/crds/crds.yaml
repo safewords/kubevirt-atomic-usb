@@ -95,19 +95,24 @@ spec:
                     type: string
                   claimUid:
                     type: string
+                  consumer:
+                    description: The claim's `spec.external.consumer`, for an external claim.
+                    nullable: true
+                    type: string
                   namespace:
                     type: string
                   since:
                     description: RFC 3339 time the lease was acquired.
                     type: string
                   vmName:
+                    default: ''
+                    description: The claim's VM; empty for an external claim.
                     type: string
                 required:
                 - claim
                 - claimUid
                 - namespace
                 - since
-                - vmName
                 type: object
               busNum:
                 format: int64
@@ -243,6 +248,21 @@ spec:
 
               With `holdBoot`, a VM that starts paused waits for its device instead of booting without it.
             properties:
+              external:
+                description: |-
+                  Lease the device to a program outside KubeVirt instead of a VM. The controller leases the
+                  device as for any claim, and the named consumer then connects to the device's exporter
+                  itself with the pre-shared key (see `proto.rs`). Mutually exclusive with `vmName`, `slot`
+                  and `holdBoot`. Add-ins such as atomic-usb-remote use this; deleting the claim releases the
+                  device, and nothing garbage-collects it, so the consumer owns its lifetime.
+                nullable: true
+                properties:
+                  consumer:
+                    description: Who uses the device, for people reading the claim, e.g. `atomic-usb-remote/office-mac`.
+                    type: string
+                required:
+                - consumer
+                type: object
               holdBoot:
                 description: |-
                   Keep the VM's vCPUs paused after it starts until this device is ready, so the guest never
@@ -305,11 +325,12 @@ spec:
                 nullable: true
                 type: integer
               vmName:
-                description: Name of the VirtualMachine / VirtualMachineInstance in the claim's namespace.
+                description: |-
+                  Name of the VirtualMachine / VirtualMachineInstance in the claim's namespace. Required
+                  unless `external` is set.
                 type: string
             required:
             - selector
-            - vmName
             type: object
           status:
             nullable: true
@@ -396,6 +417,7 @@ spec:
                 - WaitingForVM
                 - VMNotConfigured
                 - Connecting
+                - Leased
                 - Attached
                 - Invalid
                 nullable: true

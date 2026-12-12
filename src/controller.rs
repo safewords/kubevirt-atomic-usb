@@ -220,6 +220,7 @@ async fn reconcile_all(ctx: &Ctx) -> anyhow::Result<bool> {
     let slots = allocate_slots(
         &claims
             .iter()
+            .filter(|c| !c.spec.is_external())
             .map(|c| SlotRequest {
                 uid: c.uid().unwrap_or_default(),
                 name: c.name_any(),
@@ -316,19 +317,15 @@ async fn reconcile_claim(
             Err(err) => return Err(err.into()),
         }
     }
-    // Only a claim whose VM exists may hold a device; a deleted VM releases it right away.
-    let vm_present = vm_present(vm, vmi);
+    // Only a claim whose VM exists may hold a device; a deleted VM releases it right away. An
+    // external claim has no VM: its consumer owns its lifetime.
+    let external = claim.spec.is_external();
+    let vm_present = external || vm_present(vm, vmi);
 
     let invalid = selector
         .validate()
         .err()
-        .or_else(|| {
-            claim
-                .spec
-                .vm_name
-                .is_empty()
-                .then(|| "spec.vmName is required".to_string())
-        })
+        .or_else(|| claim.spec.validate_target().err())
         .or_else(|| slots.get(&uid).and_then(|s| s.clone().err()));
 
     let held: Vec<String> = devices
@@ -373,6 +370,7 @@ async fn reconcile_claim(
                     claim: claim.name_any(),
                     claim_uid: uid.clone(),
                     vm_name: claim.spec.vm_name.clone(),
+                    consumer: claim.spec.external.as_ref().map(|e| e.consumer.clone()),
                     since: util::rfc3339(now),
                 };
                 let device = devices.get_mut(&candidate).expect("candidate exists");
@@ -464,13 +462,18 @@ async fn reconcile_claim(
         });
     Ok(ClaimOutcome {
         requeue,
-        hold: claim.spec.hold_boot.as_ref().map(|hold| BootHoldClaim {
-            name: claim.name_any(),
-            ready,
-            invalid: invalid.is_some(),
-            timeout_seconds: hold.timeout_seconds(),
-            current: previous.boot_hold.clone(),
-        }),
+        hold: claim
+            .spec
+            .hold_boot
+            .as_ref()
+            .filter(|_| !external)
+            .map(|hold| BootHoldClaim {
+                name: claim.name_any(),
+                ready,
+                invalid: invalid.is_some(),
+                timeout_seconds: hold.timeout_seconds(),
+                current: previous.boot_hold.clone(),
+            }),
     })
 }
 
@@ -757,6 +760,13 @@ pub fn compute_phase(inputs: &PhaseInputs) -> (ClaimPhase, String) {
             format!("device {device_name} is {phase}{node}"),
         );
     }
+    if let Some(external) = &inputs.claim.spec.external {
+        let source = device.status_ref().node.as_deref().unwrap_or("?");
+        return (
+            ClaimPhase::Leased,
+            format!("{device_name} on {source} is leased to {}", external.consumer),
+        );
+    }
     // A running VMI reflects the configuration the VM was started with; the template applies next.
     let client_passthrough = match (inputs.vmi, inputs.vm) {
         (Some(vmi), _) => vmi.client_passthrough,
@@ -958,8 +968,7 @@ mod tests {
             UsbDeviceClaimSpec {
                 vm_name: "my-vm".into(),
                 selector: DeviceSelector::default(),
-                slot: None,
-                hold_boot: None,
+                ..Default::default()
             },
         );
         c.status = Some(UsbDeviceClaimStatus {
@@ -1287,5 +1296,32 @@ mod tests {
             ..vmi(true, true)
         };
         assert_eq!(phase_of(Some(&dev), None, Some(&bare), &c).0, ClaimPhase::Connecting);
+    }
+
+    #[test]
+    fn external_claims_are_leased_without_a_vm() {
+        let mut c = claim(None);
+        c.spec.vm_name = String::new();
+        c.spec.external = Some(crate::crd::ExternalConsumer {
+            consumer: "atomic-usb-remote/office".into(),
+        });
+        let dev = device(true);
+        let external = |device: Option<&UsbDevice>| {
+            compute_phase(&PhaseInputs {
+                invalid: None,
+                device,
+                device_available: device.is_some_and(|d| d.status_ref().phase == Some(DevicePhase::Available)),
+                vm: None,
+                vmi: None,
+                vm_present: true,
+                claim: &c,
+                slot: None,
+            })
+        };
+        assert_eq!(external(None).0, ClaimPhase::Pending);
+        assert_eq!(external(Some(&device(false))).0, ClaimPhase::DeviceUnavailable);
+        let (phase, message) = external(Some(&dev));
+        assert_eq!(phase, ClaimPhase::Leased);
+        assert!(message.contains("leased to atomic-usb-remote/office"), "{message}");
     }
 }

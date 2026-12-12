@@ -127,7 +127,12 @@ pub struct Attachment {
     pub namespace: String,
     pub claim: String,
     pub claim_uid: String,
+    /// The claim's VM; empty for an external claim.
+    #[serde(default)]
     pub vm_name: String,
+    /// The claim's `spec.external.consumer`, for an external claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<String>,
     /// RFC 3339 time the lease was acquired.
     pub since: String,
 }
@@ -212,8 +217,17 @@ impl UsbDevice {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct UsbDeviceClaimSpec {
-    /// Name of the VirtualMachine / VirtualMachineInstance in the claim's namespace.
+    /// Name of the VirtualMachine / VirtualMachineInstance in the claim's namespace. Required
+    /// unless `external` is set.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub vm_name: String,
+    /// Lease the device to a program outside KubeVirt instead of a VM. The controller leases the
+    /// device as for any claim, and the named consumer then connects to the device's exporter
+    /// itself with the pre-shared key (see `proto.rs`). Mutually exclusive with `vmName`, `slot`
+    /// and `holdBoot`. Add-ins such as atomic-usb-remote use this; deleting the claim releases the
+    /// device, and nothing garbage-collects it, so the consumer owns its lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalConsumer>,
     /// Which device to attach. All specified fields must match; at least one is required.
     pub selector: DeviceSelector,
     /// Pin the usbredir slot (0-3). By default slots are allocated from 3 downwards, because
@@ -234,12 +248,45 @@ pub struct UsbDeviceClaimSpec {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct ExternalConsumer {
+    /// Who uses the device, for people reading the claim, e.g. `atomic-usb-remote/office-mac`.
+    pub consumer: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct HoldBoot {
     /// Let the VM boot without the device after this many seconds (default 300). `0` waits
     /// forever, which leaves a VM whose device never appears paused indefinitely.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0))]
     pub timeout_seconds: Option<i64>,
+}
+
+impl UsbDeviceClaimSpec {
+    pub fn is_external(&self) -> bool {
+        self.external.is_some()
+    }
+
+    /// What the claim names as its target, independent of the selector.
+    pub fn validate_target(&self) -> Result<(), String> {
+        match &self.external {
+            Some(external) => {
+                if !self.vm_name.is_empty() {
+                    return Err("spec.vmName and spec.external are mutually exclusive".into());
+                }
+                if external.consumer.trim().is_empty() {
+                    return Err("spec.external.consumer must not be empty".into());
+                }
+                if self.slot.is_some() || self.hold_boot.is_some() {
+                    return Err("spec.slot and spec.holdBoot only apply to VM claims, not to spec.external".into());
+                }
+                Ok(())
+            }
+            None if self.vm_name.is_empty() => Err("spec.vmName (or spec.external) is required".into()),
+            None => Ok(()),
+        }
+    }
 }
 
 impl HoldBoot {
@@ -382,6 +429,9 @@ pub enum ClaimPhase {
     VMNotConfigured,
     /// Everything is ready; the data path is being established.
     Connecting,
+    /// The device is leased to the claim's external consumer (`spec.external`), which connects to
+    /// it itself.
+    Leased,
     /// The device is attached to the VM.
     Attached,
     /// The claim is invalid (see message).
@@ -482,6 +532,28 @@ mod tests {
             .validate()
             .is_ok()
         );
+    }
+
+    #[test]
+    fn claim_targets() {
+        let spec = |vm: &str, external: Option<&str>| UsbDeviceClaimSpec {
+            vm_name: vm.into(),
+            external: external.map(|c| ExternalConsumer { consumer: c.into() }),
+            ..Default::default()
+        };
+        assert!(spec("my-vm", None).validate_target().is_ok());
+        assert!(spec("", Some("atomic-usb-remote/office")).validate_target().is_ok());
+        assert!(spec("", None).validate_target().is_err());
+        assert!(spec("my-vm", Some("x")).validate_target().is_err());
+        assert!(spec("", Some(" ")).validate_target().is_err());
+        let mut pinned = spec("", Some("x"));
+        pinned.slot = Some(1);
+        assert!(pinned.validate_target().is_err());
+        // Old objects without the field still read, and VM claims serialize as before.
+        let old: UsbDeviceClaimSpec =
+            serde_json::from_str(r#"{"vmName":"vm","selector":{"vendorId":"1a86"}}"#).unwrap();
+        assert!(!old.is_external());
+        assert!(!serde_json::to_string(&old).unwrap().contains("external"));
     }
 
     #[test]

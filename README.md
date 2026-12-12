@@ -320,6 +320,32 @@ reason in `message`). Points worth knowing:
   where you are happy for it to stay paused until someone plugs the device back in.
 - The VM can always be resumed by hand with `virtctl unpause`, which ends the hold.
 
+### Leasing a device to something other than a VM
+
+A claim with `external` instead of `vmName` leases a device to an outside consumer, such as
+[atomic-usb-remote](https://github.com/safewords/atomic-usb-remote), which attaches devices to
+Windows, Linux and Mac computers over the network. The controller leases the device exactly as it
+would for a VM, so a device is never held by a VM and a remote computer at once, and the claim
+reaches `phase: Leased`. The consumer then connects to the exporter in `status.exporter` itself,
+with the pre-shared key.
+
+```yaml
+apiVersion: atomicusb.safewords.io/v1alpha1
+kind: UsbDeviceClaim
+metadata:
+  name: label-printer-for-front-desk
+  namespace: atomic-usb
+spec:
+  external:
+    consumer: front-desk           # shown in status.attachedTo.consumer
+  selector:
+    deviceName: usb-04f9-2042-000g4z123456
+```
+
+`vmName` and `external` are mutually exclusive, and `slot` and `holdBoot` apply only to VMs.
+External claims need the CRDs from 0.3.0: Helm does not upgrade CRDs, so apply them by hand when
+upgrading (`kubectl apply -f charts/atomic-usb/crds/crds.yaml`).
+
 ## Operational notes
 
 - **Slots**: KubeVirt creates four usbredir sockets per VM. atomic-usb allocates them from 3
